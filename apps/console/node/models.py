@@ -135,6 +135,7 @@ _BACKUP_NOTIFICATION_MESSAGES = {
     "PROVIDER_RATE_LIMIT": "The provider rate limit was reached.",
     "PROVIDER_TIMEOUT": "The provider request timed out.",
     "PROVIDER_TRANSIENT_OUTAGE": "The provider is temporarily unavailable.",
+    "PROVIDER_SOURCE_BUSY": "The backup source is locked or changing state at the provider.",
     "PROVIDER_FAILED": "The provider reported a terminal failure.",
     "PROVIDER_REQUEST_FAILED": "The provider rejected the backup request.",
     "PROVIDER_CLIENT_ERROR": "The provider client could not complete the backup request.",
@@ -205,6 +206,7 @@ _BACKUP_NOTIFICATION_REMEDIATIONS = {
     "PROVIDER_RATE_LIMIT": "Wait for the provider retry window and allow the durable task to resume.",
     "PROVIDER_TIMEOUT": "Wait for provider recovery and reconcile the durable operation before retrying.",
     "PROVIDER_TRANSIENT_OUTAGE": "Wait for provider recovery; the durable operation can be reconciled before retrying.",
+    "PROVIDER_SOURCE_BUSY": "Wait for the provider operation on the source to finish; check the source if it stays locked.",
     "PROVIDER_FAILED": "Review the provider operation using the correlation ID and correct the provider-side condition.",
     "PROVIDER_REQUEST_FAILED": "Review the provider operation using the correlation ID and retry when safe.",
     "PROVIDER_CLIENT_ERROR": "Update or reconnect the provider client configuration and retry.",
@@ -3485,6 +3487,9 @@ class CoreHetzner(UtilCloud):
     # server that Hetzner created when the HTTP response was lost before Django
     # persisted ``restore.resource_id``.  The prefix is not reserved by Hetzner.
     RESTORE_LABEL_KEY = "backupsheep.restore"
+    TRANSIENT_SERVER_STATUSES = frozenset(
+        {"initializing", "starting", "stopping", "migrating", "rebuilding"}
+    )
     BACKUP_LABEL_KEY = "backupsheep.backup"
     BACKUP_SOURCE_LABEL_KEY = "backupsheep.source"
     BACKUP_ACCOUNT_LABEL_KEY = "backupsheep.account"
@@ -3652,11 +3657,25 @@ class CoreHetzner(UtilCloud):
         if (
             not isinstance(source, dict)
             or str(source.get("id") or "") != str(self.unique_id)
-            or str(source.get("status") or "").lower() not in {"running", "off"}
-            or bool(source.get("locked"))
         ):
             raise _BackupProviderError(
                 "PROVIDER_OWNERSHIP_MISMATCH", manual_review=True
+            )
+        status = str(source.get("status") or "").lower()
+        ready = status in {"running", "off"}
+        if not ready and status not in self.TRANSIENT_SERVER_STATUSES:
+            raise _BackupProviderError(
+                "PROVIDER_OWNERSHIP_MISMATCH", manual_review=True
+            )
+        if not ready or bool(source.get("locked")):
+            # The right server, busy for now. Retry, but not forever: an active
+            # backup makes every later backup of this node exit as a duplicate.
+            waited = timezone.now() - backup.created
+            retry = waited < datetime.timedelta(
+                seconds=settings.BACKUP_SOURCE_BUSY_RETRY_SECONDS
+            )
+            raise _BackupProviderError(
+                "PROVIDER_SOURCE_BUSY", retryable=retry, manual_review=not retry
             )
         return _backup_provider_witness(
             backup,

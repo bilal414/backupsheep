@@ -148,6 +148,7 @@ ENV_DESCRIPTIONS = {
     "BACKUP_REQUEST_RECOVERY_BATCH_SIZE": "Maximum pending or stale outbox requests reconsidered in one dispatch-recovery pass.",
     "BACKUP_REQUEST_RETRY_MAX_SECONDS": "Maximum backoff between retries after a definite backup-request publication failure.",
     "BACKUP_REQUEST_RETRY_SECONDS": "Initial backoff after a definite backup-request publication failure; later attempts are capped by the maximum.",
+    "BACKUP_SOURCE_BUSY_RETRY_SECONDS": "Seconds, counted from backup creation, to retry a Hetzner snapshot while the source server is locked or changing state; later backups of that node are skipped meanwhile. Zero disables the retry.",
     "BACKUP_STORAGE_HEARTBEAT_SECONDS": "Heartbeat cadence for a worker that owns one destination-copy lease.",
     "BACKUP_STORAGE_LEASE_SECONDS": "Exclusive lease duration for one destination upload or reconciliation attempt.",
     "BACKUP_STORAGE_STALE_SECONDS": "Age after which unfinished destination-copy state is eligible for stale-work recovery review.",

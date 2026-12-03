@@ -199,6 +199,9 @@ class UtilBackup(TimeStampedModel):
         "PROVIDER_TIMEOUT": (
             "The provider request timed out; processing will resume later."
         ),
+        "PROVIDER_SOURCE_BUSY": (
+            "The backup source was locked or changing state at the provider."
+        ),
         "PROVIDER_REQUEST_FAILED": "The provider rejected the request.",
         "PROVIDER_CLIENT_ERROR": "The provider client could not complete the request.",
         "PROVIDER_FAILED": "The provider reported a terminal failure.",

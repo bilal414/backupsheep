@@ -494,6 +494,7 @@ _PROVIDER_CREATE_SAFE_MESSAGES = {
     "PROVIDER_OWNERSHIP_MISMATCH": "Provider ownership verification failed. Manual review is required.",
     "PROVIDER_RECONCILIATION_REQUIRED": "The provider operation could not be reconciled automatically. Manual review is required.",
     "PROVIDER_REQUEST_FAILED": "The cloud provider rejected the backup request.",
+    "PROVIDER_SOURCE_BUSY": "The backup source stayed locked or changing state at the provider. Manual review is required.",
     "WORKER_LEASE_LOST": "The backup worker lost ownership of this provider operation.",
 }
 
