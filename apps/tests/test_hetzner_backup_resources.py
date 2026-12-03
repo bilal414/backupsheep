@@ -9,9 +9,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from django.conf import settings
+from django.test import override_settings
 from django.utils import timezone
 
 from apps._tasks.exceptions import NodeBackupFailedError
+from apps._tasks.helper import tasks as helper_tasks
 from apps._tasks.integration.restore import restore_cloud_backup
 from apps.api.v1.utils.api_helpers import bs_encrypt
 from apps.api.v1.utils.http import requests
@@ -79,6 +81,93 @@ def ownership_labels(node, backup):
         CoreHetzner.BACKUP_ACCOUNT_LABEL_KEY: str(node.connection.account_id),
         CoreHetzner.BACKUP_CONNECTION_LABEL_KEY: str(node.connection_id),
     }
+
+
+class HetznerBusySourceTests(BaseTestCase):
+    """A busy source server is retried; a foreign one still stops for review."""
+
+    def setUp(self):
+        super().setUp()
+        self.node = make_hetzner_node(self.account, self.member)
+        self.backup = make_backup(self.node, celery_task_id="hetzner-busy-task")
+        self.backup.initialize_execution(
+            celery_task_id="hetzner-busy-task",
+            attempt_no=1,
+            task_name="backup_hetzner",
+        )
+
+    def _run(self, **server):
+        payload = {"id": "server-1", "status": "running", "locked": False}
+        payload.update(server)
+        with mock.patch.object(
+            requests, "get", return_value=response(200, {"server": payload})
+        ), mock.patch.object(requests, "post") as post, mock.patch.object(
+            helper_tasks.current_app, "send_task"
+        ) as resume, mock.patch.object(CoreNode, "notify_backup_fail"):
+            result = helper_tasks.run_provider_create(
+                self.backup,
+                self.backup.celery_task_id,
+                self.node.hetzner.create_snapshot,
+            )
+        self.assertIsNone(result)
+        post.assert_not_called()
+        self.backup.refresh_from_db()
+        return self.backup.get_execution_state(create=False), resume
+
+    def _assert_retried(self, **server):
+        state, resume = self._run(**server)
+        self.assertEqual(state.last_error_code, "PROVIDER_SOURCE_BUSY")
+        self.assertIn(self.backup.status, UtilBackup.ACTIVE_STATUSES)
+        self.assertIsNotNone(state.next_retry_at)
+        resume.assert_called_once()
+
+    def test_locked_source_is_retried(self):
+        self._assert_retried(locked=True)
+
+    def test_starting_source_is_retried(self):
+        self._assert_retried(status="starting")
+
+    def test_locked_migrating_source_is_retried(self):
+        self._assert_retried(status="migrating", locked=True)
+
+    def _age_backup(self, **age):
+        CoreHetznerBackup.objects.filter(pk=self.backup.pk).update(
+            created=timezone.now() - timedelta(**age)
+        )
+        self.backup.refresh_from_db()
+
+    def _assert_gives_up(self):
+        state, resume = self._run(locked=True)
+
+        self.assertEqual(state.last_error_code, "PROVIDER_SOURCE_BUSY")
+        self.assertEqual(self.backup.status, UtilBackup.Status.FAILED)
+        resume.assert_not_called()
+
+    @override_settings(BACKUP_SOURCE_BUSY_RETRY_SECONDS=1800)
+    def test_source_still_busy_after_the_window_stops_for_review(self):
+        self._age_backup(minutes=31)
+        self._assert_gives_up()
+
+    @override_settings(BACKUP_SOURCE_BUSY_RETRY_SECONDS=7200)
+    def test_longer_configured_window_keeps_retrying(self):
+        self._age_backup(minutes=31)
+        self._assert_retried(locked=True)
+
+    @override_settings(BACKUP_SOURCE_BUSY_RETRY_SECONDS=0)
+    def test_zero_window_disables_the_retry(self):
+        self._assert_gives_up()
+
+    def _assert_stops_as_mismatch(self, **server):
+        state, resume = self._run(**server)
+        self.assertEqual(state.last_error_code, "PROVIDER_OWNERSHIP_MISMATCH")
+        self.assertEqual(self.backup.status, UtilBackup.Status.FAILED)
+        resume.assert_not_called()
+
+    def test_wrong_source_is_not_retried(self):
+        self._assert_stops_as_mismatch(id="server-2", locked=True)
+
+    def test_source_being_deleted_is_not_retried(self):
+        self._assert_stops_as_mismatch(status="deleting")
 
 
 class HetznerDiscoveryTests(BaseTestCase):
