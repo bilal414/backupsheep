@@ -380,7 +380,7 @@ class SettingsMemberBoundaryTests(BaseTestCase):
         self.assertEqual(memberships[0]["account"]["id"], self.account.id)
         self.assertTrue(memberships[0]["account"]["is_current"])
         self.assertNotIn(other_account.get_name(), detail.content.decode())
-        self.assertNotIn(str(other_account.id), detail.content.decode())
+        self.assertNotIn(foreign_auth_group.name, detail.content.decode())
         self.assertNotIn("Pacific/Honolulu", detail.content.decode())
         self.assertNotIn("Foreign workspace authenticator", detail.content.decode())
         for private_field in (

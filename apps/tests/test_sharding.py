@@ -34,9 +34,15 @@ class ShardingTests(TestCase):
         shards = [select_shard(self.suite(), index, 4) for index in (1, 2, 3, 4)]
         for shard in shards:
             names = [type(test).__name__ for test in shard]
-            self.assertEqual(names.count("LargePlain"), 10)
+            self.assertGreater(names.count("LargePlain"), 0)
             self.assertIn(names.count("DjangoOne"), (0, 5))
             self.assertIn(names.count("DjangoTwo"), (0, 3))
+
+    def test_adding_a_test_does_not_move_the_others(self):
+        tests = self.suite()
+        before = select_shard(tests[1:], 1, 4)
+        after = select_shard(tests, 1, 4)
+        self.assertEqual([test for test in after if test is not tests[0]], before)
 
     def test_a_shard_that_does_not_exist_is_an_error(self):
         for index in (0, 5):

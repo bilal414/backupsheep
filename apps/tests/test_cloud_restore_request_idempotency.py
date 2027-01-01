@@ -647,8 +647,6 @@ class CloudRestoreConcurrentRequestTests(
     _CloudRestoreTransactionMixin,
     TransactionTestCase,
 ):
-    reset_sequences = True
-
     def setUp(self):
         super().setUp()
         self.account, self.member, self.user = factories.make_account()

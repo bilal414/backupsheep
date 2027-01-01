@@ -31,8 +31,6 @@ from apps.tests.test_backup_engine import make_database_node
 
 
 class LogicalRestoreConcurrentRequestTests(TransactionTestCase):
-    reset_sequences = True
-
     @staticmethod
     def _ensure_reference_data():
         CoreIntegration.objects.get_or_create(
