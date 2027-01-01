@@ -16,7 +16,7 @@
       "severity": "HIGH",
       "status": "FAIL",
       "target": "Dockerfile.egress",
-      "target_sha256": "d4e6094fe097504f673217f275300e7b4844487578b07a64fd6e3ccce34cd78b"
+      "target_sha256": "35926ebcc2ab32a9a9bafcfdce2c7690d9bca4fc6e689b1ad349a478bbec4fad"
     }
   ],
   "scanner": {

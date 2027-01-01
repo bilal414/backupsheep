@@ -9,9 +9,9 @@ window.BACKUPSHEEP_DOC_CATALOG = {
       "unique_paths": 529
     },
     "generatedFrom": "Django root URL resolver on the checked-out branch",
-    "configurationVariables": 306,
+    "configurationVariables": 307,
     "provenance": {
-      "sourceRevision": "2959f49f9f9e",
+      "sourceRevision": "83805c2d9d7b",
       "catalogSource": "working-tree",
       "workingTreeApiChanges": true,
       "includesWorkingTreeApiChanges": true,
@@ -15929,6 +15929,15 @@ window.BACKUPSHEEP_DOC_CATALOG = {
       "sensitive": false,
       "required": false,
       "description": "Initial backoff after a definite backup-request publication failure; later attempts are capped by the maximum.",
+      "source": ".env_sample"
+    },
+    {
+      "name": "BACKUP_SOURCE_BUSY_RETRY_SECONDS",
+      "category": "Durable execution and recovery",
+      "default": "1800",
+      "sensitive": false,
+      "required": false,
+      "description": "Seconds, counted from backup creation, to retry a Hetzner snapshot while the source server is locked or changing state; later backups of that node are skipped meanwhile. Zero disables the retry.",
       "source": ".env_sample"
     },
     {
