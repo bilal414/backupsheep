@@ -826,7 +826,7 @@ class SourceScanInstallerContractTests(TestCase):
         lock_path = ROOT / "deploy" / "dependency-audit-requirements.lock"
         self.assertEqual(
             hashlib.sha256(lock_path.read_bytes()).hexdigest(),
-            "123d99c57ebca7ae13478cf0a4dfbb5925fa2ea08769d7aa9117b91393a5d540",
+            "84c6bedb588889584d945841d895743f8c52280e5f1a23fd755ec462b4b2f187",
         )
         for expected in (
             "deploy/dependency-audit-requirements.lock",
