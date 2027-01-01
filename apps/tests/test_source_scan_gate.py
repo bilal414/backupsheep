@@ -624,9 +624,9 @@ class SourceScanGateTests(TestCase):
             workflow.count(
                 "uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
             ),
-            3,
+            4,
         )
-        self.assertEqual(workflow.count("ref: ${{ github.sha }}"), 3)
+        self.assertEqual(workflow.count("ref: ${{ github.sha }}"), 4)
         for expected in (
             "deploy/static-analysis-requirements.lock",
             "c7234adc0f4ccc3e17fee62e41971c73bdfdf717623b43faf9bfd0b32bb8d76d",

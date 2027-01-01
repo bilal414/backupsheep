@@ -54,6 +54,12 @@ python manage.py makemigrations --check --dry-run   # no un-committed model chan
   this is a self-hosted application.
 - Describe what changed and how you tested it.
 
+CI runs the dependency, manifest and static checks and the whole test suite, split over four
+machines, on every pull request. Image vulnerability scans, the production topology check and
+the database and broker migration rehearsals take most of an hour, so they run weekly and
+before a release. If you change a Dockerfile, `docker-compose.yml` or `deploy/`, run them on
+your branch too: **Actions > Supply-chain security > Run workflow**.
+
 ## Reporting bugs & requesting features
 
 Open a GitHub issue with clear reproduction steps (and redacted `./backupsheep-compose logs`, secrets
