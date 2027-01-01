@@ -10,7 +10,17 @@ from django.conf import settings
 
 os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'backupsheep.settings')
 
-app = Celery(
+
+class BackupSheepCelery(Celery):
+    def send_task(self, name, *args, **options):
+        # Task.apply_async() takes ignore_result from the task, but sending by name
+        # defaults it to False. The worker would then write to the result tables,
+        # which no lane may access, and fail before the task body runs.
+        options.setdefault('ignore_result', self.conf.task_ignore_result)
+        return super().send_task(name, *args, **options)
+
+
+app = BackupSheepCelery(
     'backupsheep',
     task_cls='backupsheep.celery_security:AuthenticatedTask',
 )

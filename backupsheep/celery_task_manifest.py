@@ -40,6 +40,10 @@ class TaskPolicy:
     def target(self) -> str:
         return QUEUE_CONSUMERS[self.queue]
 
+    @property
+    def exchange(self) -> str:
+        return f"backupsheep.{self.queue}"
+
 
 def _policy(queue: str, publishers: tuple[str, ...], intent: str) -> TaskPolicy:
     return TaskPolicy(queue=queue, publishers=frozenset(publishers), intent=intent)
@@ -352,9 +356,21 @@ def task_policy(task_name: str) -> TaskPolicy:
 
 
 def celery_routes() -> dict[str, dict[str, str]]:
-    """Return a fresh Celery route mapping with no implicit/default entries."""
+    """Return a fresh Celery route mapping with no implicit/default entries.
 
-    return {name: {"queue": policy.queue} for name, policy in TASK_POLICIES.items()}
+    Each route names its exchange and routing key as well as its queue. If either is
+    missing, Celery publishes to RabbitMQ's default exchange, which no lane may write
+    to and which the task signer refuses.
+    """
+
+    return {
+        name: {
+            "queue": policy.queue,
+            "exchange": policy.exchange,
+            "routing_key": policy.queue,
+        }
+        for name, policy in TASK_POLICIES.items()
+    }
 
 
 def validate_configured_routes(routes: Mapping[str, object]) -> None:
