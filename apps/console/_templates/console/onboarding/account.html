@@ -18,8 +18,8 @@
             </svg>
             <p class="min-w-0 flex-1 leading-6">
                 The install token proves you have access to this server before the first admin
-                is created. Find it with:
-                <code class="font-mono text-xs">docker compose exec app cat /code/_storage/install_token</code>
+                is created. In the installation directory on the server, run:
+                <code class="font-mono text-xs">cat .secrets/onboarding_token</code>
             </p>
         </div>
         {% include "console/onboarding/_field.html" with field=form.install_token %}

@@ -87,8 +87,8 @@ def account(request):
         if not token_ok:
             form.add_error(
                 "install_token",
-                "Invalid install token. Read it from the server with: "
-                "docker compose exec app cat /code/_storage/install_token",
+                "Invalid install token. In the installation directory on the "
+                "server, run: cat .secrets/onboarding_token",
             )
         if token_ok and form.is_valid():
             with transaction.atomic():
