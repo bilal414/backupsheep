@@ -8,6 +8,7 @@ from apps.api.v1.storage.serializers import (
     CoreStorageTypeSerializer,
     StorageCredentialReadSerializerMixin,
     StorageCredentialWriteSerializerMixin,
+    storage_validation_error,
 )
 from apps.api.v1.utils.api_helpers import (
     CurrentMemberDefault,
@@ -65,7 +66,7 @@ class CoreStorageGoogleCloudWriteSerializer(StorageCredentialWriteSerializerMixi
 
             data["service_key"] = bs_encrypt(data["service_key"], self.context["encryption_key"])
         except Exception as e:
-            raise serializers.ValidationError("Unable to authenticate with the storage provider. Verify the credentials and configuration.")
+            raise storage_validation_error(e) from e
         return data
 
 
