@@ -418,6 +418,7 @@ below its corresponding lease.
 | `BACKUP_REQUEST_DISPATCH_LEASE_SECONDS` | `60` | Outbox/dispatch lease |
 | `BACKUP_REQUEST_RECOVERY_BATCH_SIZE` | `100` | Request rows reclaimed per pass |
 | `BACKUP_POLL_INTERVAL` | `120` | Provider poll delay in seconds |
+| `BACKUP_SOURCE_BUSY_RETRY_SECONDS` | `1800` | Seconds to retry a Hetzner snapshot while the source server is busy; `0` disables the retry |
 | `BACKUP_WORKER_LEASE_SECONDS` | `180` | Renewable source-worker lease |
 | `BACKUP_WORKER_HEARTBEAT_SECONDS` | `30` | Source-worker heartbeat interval |
 | `BACKUP_CREATE_LEASE_SECONDS` | `3600` | Provider create-phase lease |

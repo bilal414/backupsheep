@@ -1194,6 +1194,12 @@ BACKUP_REQUEST_RECOVERY_BATCH_SIZE = int(
     config.get("BACKUP_REQUEST_RECOVERY_BATCH_SIZE", 100)
 )
 BACKUP_POLL_INTERVAL = int(config.get("BACKUP_POLL_INTERVAL", 120))
+# How long, counted from the creation of a backup, to keep retrying while the
+# source server is locked or changing state. Later backups of the same node are
+# skipped for as long as this one waits, so keep it below the schedule spacing.
+BACKUP_SOURCE_BUSY_RETRY_SECONDS = int(
+    config.get("BACKUP_SOURCE_BUSY_RETRY_SECONDS", 30 * 60)
+)
 # Short, renewable leases protect long-running local dumps and upload publication.
 # A worker heartbeat extends the lease; after a hard crash, recovery can safely take
 # over within minutes rather than waiting for the command's multi-hour timeout.
