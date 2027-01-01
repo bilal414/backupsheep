@@ -3720,10 +3720,15 @@ validate_network_runtime_policy() {
             ;;
     esac
     state="$("${docker_command[@]}" network inspect --format \
-        '{{.Driver}}|{{.Internal}}|{{.Attachable}}|{{.Ingress}}|{{len .Options}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{.IPAM.Driver}}|{{len .IPAM.Options}}' \
+        '{{.Driver}}|{{.Internal}}|{{.Attachable}}|{{.Ingress}}|{{len .Options}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{index .Options "com.docker.network.enable_ipv4"}}|{{index .Options "com.docker.network.enable_ipv6"}}|{{.IPAM.Driver}}|{{len .IPAM.Options}}' \
         "$resource_id")" || die "could not inspect Docker network runtime policy."
-    [[ "$state" == "bridge|${expected_internal}|false|false|${expected_option_count}|${expected_icc}|default|0" ]] \
-        || die "Docker network ${logical_name} has an unsafe driver, namespace, attachment, option, or IPAM policy."
+    # Docker 29 records its IPv4-only default as two explicit options. Accept
+    # neither option or exactly that pair; the option count rejects anything else.
+    case "$state" in
+        "bridge|${expected_internal}|false|false|${expected_option_count}|${expected_icc}|||default|0") ;;
+        "bridge|${expected_internal}|false|false|$((expected_option_count + 2))|${expected_icc}|true|false|default|0") ;;
+        *) die "Docker network ${logical_name} has an unsafe driver, namespace, attachment, option, or IPAM policy." ;;
+    esac
     ipam="$("${docker_command[@]}" network inspect --format \
         '{{len .IPAM.Config}}|{{range .IPAM.Config}}{{index . "Subnet"}}|{{with index . "IPRange"}}{{.}}{{end}}|{{index . "Gateway"}}|{{with index . "AuxiliaryAddresses"}}{{len .}}{{else}}0{{end}}{{end}}' \
         "$resource_id")" || die "could not inspect Docker network IPAM configuration."
@@ -4416,9 +4421,13 @@ attest_local_rabbitmq_derivative() {
         || die "could not resolve the local RabbitMQ ${role} image ID."
     [[ "$image_id_before" =~ ^sha256:[0-9a-f]{64}$ ]] \
         || die "the local RabbitMQ ${role} image ID is malformed."
+    # Erlang sizes its scheduler pools from the host CPU count, so an uncapped VM
+    # exceeds this process limit on many-CPU hosts. Pin one scheduler of each kind
+    # to keep the thread count constant instead of raising the limit.
     run_compose_in_isolated_group "${docker_command[@]}" run --rm \
         --pull never --network none --read-only --cap-drop ALL \
         --security-opt no-new-privileges:true --pids-limit 64 --memory 256m \
+        --env 'ERL_AFLAGS=+S 1:1 +SDcpu 1:1 +SDio 1' \
         --entrypoint /bin/sh "$image_ref" -ceu "$runtime_check" \
         || die "the local RabbitMQ ${role} image failed its offline runtime/package attestation."
     image_id_after="$("${docker_command[@]}" image inspect --format '{{.Id}}' "$image_ref")" \

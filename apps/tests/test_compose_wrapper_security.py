@@ -1059,7 +1059,7 @@ def inspect_value(resource, template):
             f"{'unless-stopped' if service in long_lived else 'no'}|{networks.get(service, '')}"
         )
         return resource.get("runtime_policy", default)
-    if template == '{{.Driver}}|{{.Internal}}|{{.Attachable}}|{{.Ingress}}|{{len .Options}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{.IPAM.Driver}}|{{len .IPAM.Options}}':
+    if template == '{{.Driver}}|{{.Internal}}|{{.Attachable}}|{{.Ingress}}|{{len .Options}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{index .Options "com.docker.network.enable_ipv4"}}|{{index .Options "com.docker.network.enable_ipv6"}}|{{.IPAM.Driver}}|{{len .IPAM.Options}}':
         logical = resource.get("labels", {}).get("com.docker.compose.network", "")
         is_egress = logical in {
             "app-egress", "cloud-egress", "database-egress", "files-egress",
@@ -1067,7 +1067,7 @@ def inspect_value(resource, template):
         }
         return resource.get(
             "runtime_policy",
-            f"bridge|{'false' if is_egress else 'true'}|false|false|{'1|false' if is_egress else '0|'}|default|0",
+            f"bridge|{'false' if is_egress else 'true'}|false|false|{'1|false' if is_egress else '0|'}|||default|0",
         )
     if template == '{{len .IPAM.Config}}|{{range .IPAM.Config}}{{index . "Subnet"}}|{{with index . "IPRange"}}{{.}}{{end}}|{{index . "Gateway"}}|{{with index . "AuxiliaryAddresses"}}{{len .}}{{else}}0{{end}}{{end}}':
         return resource.get("ipam_policy", "1|172.30.0.0/16||172.30.0.1|0")
@@ -2981,7 +2981,7 @@ class SecureComposeWrapperTests(TestCase):
         network = {
             "labels": self.labels("network", "app-database"),
             "name": "backupsheep_app-database",
-            "runtime_policy": "bridge|false|true|false|0||default|0",
+            "runtime_policy": "bridge|false|true|false|0||||default|0",
         }
         self.set_state(
             networks={"network": network},
@@ -2989,7 +2989,7 @@ class SecureComposeWrapperTests(TestCase):
         )
         self.assert_refused(("up",), "unsafe driver, namespace, attachment, option, or IPAM")
 
-        network["runtime_policy"] = "bridge|true|false|false|0||default|0"
+        network["runtime_policy"] = "bridge|true|false|false|0||||default|0"
         network["ipam_policy"] = "1|172.30.0.0/16|172.30.1.0/24|172.30.0.1|1"
         self.set_state(
             networks={"network": network},
@@ -3001,6 +3001,54 @@ class SecureComposeWrapperTests(TestCase):
         sentinel["runtime_policy"] = "local|3|local|/"
         self.set_state(volumes={"sentinel": sentinel})
         self.assert_refused(("up",), "unsafe driver, bind option, scope, or mountpoint")
+
+    def test_docker_29_network_options_are_accepted_only_as_the_exact_ipv4_pair(self):
+        def configure(logical_name, policy):
+            self.set_state(
+                networks={
+                    "network": {
+                        "labels": self.labels("network", logical_name),
+                        "name": f"backupsheep_{logical_name}",
+                        "id": "a" * 64,
+                        "runtime_policy": policy,
+                    }
+                },
+                volumes={"sentinel": self.sentinel()},
+            )
+
+        for logical_name, base, refused_policies in (
+            (
+                "app-database",
+                "bridge|true|false|false|{count}||{pair}|default|0",
+                (
+                    (2, "true|true"),
+                    (2, "false|false"),
+                    (1, "true|"),
+                    (1, "|false"),
+                    (2, "|"),
+                    # A matching pair must not hide an unreviewed extra option.
+                    (3, "true|false"),
+                ),
+            ),
+            (
+                "app-egress",
+                "bridge|false|false|false|{count}|false|{pair}|default|0",
+                ((3, "true|true"), (4, "true|false")),
+            ),
+        ):
+            own_options = 1 if logical_name == "app-egress" else 0
+            for count, pair in ((own_options, "|"), (own_options + 2, "true|false")):
+                with self.subTest(network=logical_name, accepted=(count, pair)):
+                    configure(logical_name, base.format(count=count, pair=pair))
+                    result = self.run_wrapper("ps")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+            for count, pair in refused_policies:
+                with self.subTest(network=logical_name, refused=(count, pair)):
+                    configure(logical_name, base.format(count=count, pair=pair))
+                    self.assert_refused(
+                        ("ps",),
+                        "unsafe driver, namespace, attachment, option, or IPAM",
+                    )
 
     def test_owned_network_rejects_a_foreign_attached_endpoint(self):
         endpoint_id = "9" * 64
