@@ -2134,7 +2134,14 @@ def main(argv: list[str] | None = None) -> int:
 
             try:
                 run_probe(config)
-            except (LaneProbeError, psycopg2.Error, RuntimeError, ValueError) as error:
+            except LaneProbeError as error:
+                # These messages are fixed labels without secrets, row values, or
+                # driver text, and name the boundary that needs attention.
+                raise ProvisioningError(
+                    "database lane adversarial probe rejected the sealed policy: "
+                    f"{error}"
+                ) from error
+            except (psycopg2.Error, RuntimeError, ValueError) as error:
                 raise ProvisioningError(
                     "database lane adversarial probe rejected the sealed policy"
                 ) from error

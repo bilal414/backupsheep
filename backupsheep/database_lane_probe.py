@@ -182,7 +182,9 @@ def _assert_replay_row_isolation(config: IdentityConfiguration) -> None:
                      ORDER BY target_lane
                     """
                 )
-                if cursor.fetchall() != [(own_lane, 1)]:
+                # A rerun also finds real receipts, so the count is not fixed, but
+                # every visible row must still belong to this lane.
+                if [row[0] for row in cursor.fetchall()] != [own_lane]:
                     raise LaneProbeError(f"{lane} can observe another replay lane")
                 cursor.execute("RESET ROLE")
         connection.rollback()
@@ -232,7 +234,14 @@ def _insert_artifact_fixture(cursor, *, model_name: str, suffix: str):
             '', '', '{}'::jsonb, 0, '', '', NULL, '{}'::jsonb, %s
         ) RETURNING id
         """,
-        (str(uuid.uuid4()), int(suffix, 16), f"lane-artifact-{suffix}", content_type[0]),
+        (
+            str(uuid.uuid4()),
+            # Unique per backup type: count down from the largest bigint so the
+            # fixture never lands on the id of a real backup.
+            2**63 - 1 - int(suffix, 16),
+            f"lane-artifact-{suffix}",
+            content_type[0],
+        ),
     )
     execution_id = int(cursor.fetchone()[0])
     cursor.execute(
@@ -307,6 +316,11 @@ def _assert_artifact_row_isolation(config: IdentityConfiguration) -> None:
                 cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
                 cursor.execute("SET CONSTRAINTS ALL DEFERRED")
 
+                # Look up only the fixtures: after real backups these tables also
+                # hold rows that each lane is allowed to read.
+                def fixture_ids(key):
+                    return [fixture[key] for fixture in fixtures.values()]
+
                 for lane, foreign_lane in (
                     ("database", "files"),
                     ("files", "database"),
@@ -318,9 +332,10 @@ def _assert_artifact_row_isolation(config: IdentityConfiguration) -> None:
                         ("core_backup_key_wrap", "key_wrap"),
                     ):
                         cursor.execute(
-                            sql.SQL("SELECT id FROM public.{} ORDER BY id").format(
-                                sql.Identifier(table)
-                            )
+                            sql.SQL(
+                                "SELECT id FROM public.{} WHERE id = ANY(%s) ORDER BY id"
+                            ).format(sql.Identifier(table)),
+                            (fixture_ids(key),),
                         )
                         if cursor.fetchall() != [(fixtures[lane][key],)]:
                             raise LaneProbeError(
@@ -346,7 +361,9 @@ def _assert_artifact_row_isolation(config: IdentityConfiguration) -> None:
 
                 _set_lane_role(cursor, config, "storage")
                 cursor.execute(
-                    "SELECT id FROM public.core_backup_key_wrap ORDER BY id"
+                    "SELECT id FROM public.core_backup_key_wrap "
+                    "WHERE id = ANY(%s) ORDER BY id",
+                    (fixture_ids("key_wrap"),),
                 )
                 if cursor.fetchall() != [
                     (fixtures["database"]["key_wrap"],),
@@ -355,7 +372,9 @@ def _assert_artifact_row_isolation(config: IdentityConfiguration) -> None:
                     raise LaneProbeError("storage cannot reconcile both local key wraps")
                 _set_lane_role(cursor, config, "cloud")
                 cursor.execute(
-                    "SELECT id FROM public.core_backup_execution ORDER BY id"
+                    "SELECT id FROM public.core_backup_execution "
+                    "WHERE id = ANY(%s) ORDER BY id",
+                    (fixture_ids("execution"),),
                 )
                 if cursor.fetchall():
                     raise LaneProbeError("cloud observed a local artifact execution")
@@ -428,6 +447,12 @@ def _insert_probe_actor(cursor, marker: str) -> tuple[int, int, int]:
         (f"database-lane-probe-{marker}",),
     )
     account_id = int(cursor.fetchone()[0])
+    return account_id, *_insert_probe_member(cursor, account_id, marker)
+
+
+def _insert_probe_member(cursor, account_id: int, marker: str) -> tuple[int, int]:
+    """Create one member of an account as the bootstrap role."""
+
     cursor.execute(
         """
         INSERT INTO public.auth_user (
@@ -466,7 +491,84 @@ def _insert_probe_actor(cursor, marker: str) -> tuple[int, int, int]:
         """,
         (member_id, account_id),
     )
-    return account_id, member_id, user_id
+    return member_id, user_id
+
+
+def _managed_ssh_probe_actor(cursor, marker: str) -> tuple[tuple[int, int, int], int]:
+    """Return the managed-SSH probe actor and how many accounts already existed.
+
+    Managed SSH is valid only while the installation has exactly one account. A
+    fresh database gets a synthetic one. After onboarding, the lifecycle must run
+    as a synthetic member of the real account, because adding a second account
+    correctly disables it. The caller's transaction is always rolled back.
+    """
+
+    cursor.execute("SELECT id FROM public.core_account ORDER BY id")
+    existing = [int(row[0]) for row in cursor.fetchall()]
+    if not existing:
+        return _insert_probe_actor(cursor, marker), 0
+    return (
+        (existing[0], *_insert_probe_member(cursor, existing[0], marker)),
+        len(existing),
+    )
+
+
+def _assert_single_account_predicate(
+    cursor,
+    config: IdentityConfiguration,
+    account_id: int,
+    *,
+    expected: bool,
+    failure: str,
+) -> None:
+    for lane in ("app", "database", "files"):
+        _set_lane_role(cursor, config, lane)
+        cursor.execute(
+            sql.SQL("SELECT public.{}(%s)").format(
+                sql.Identifier(MANAGED_SSH_SINGLE_ACCOUNT_ROUTINE)
+            ),
+            (account_id,),
+        )
+        if cursor.fetchone() != (expected,):
+            raise LaneProbeError(f"{lane} {failure}")
+    _set_lane_role(cursor, config, None)
+
+
+def _assert_managed_ssh_refused_for_several_accounts(
+    cursor,
+    config: IdentityConfiguration,
+    account_id: int,
+    marker: str,
+) -> None:
+    """Prove managed SSH stays off when several real accounts exist."""
+
+    _assert_single_account_predicate(
+        cursor,
+        config,
+        account_id,
+        expected=False,
+        failure="ignored the installation's other accounts",
+    )
+    connection_id = _insert_probe_connection(
+        cursor,
+        account_id=account_id,
+        integration_id=_integration_id(cursor, "database"),
+        marker=marker,
+    )
+    _insert_database_auth(
+        cursor,
+        connection_id=connection_id,
+        host=f"{marker}.example.invalid",
+        use_public_key=False,
+        use_private_key=True,
+    )
+    _expect_cursor_rejected(
+        cursor,
+        "UPDATE public.core_auth_database SET use_public_key = true "
+        "WHERE connection_id = %s",
+        (connection_id,),
+        label="managed SSH enablement with several accounts",
+    )
 
 
 def _integration_id(cursor, code: str) -> int:
@@ -1009,21 +1111,17 @@ def _assert_managed_ssh_row_isolation(config: IdentityConfiguration) -> None:
                 # no connection in the caller's lane must still make installation-
                 # managed SSH fail closed. Prove false with a second account, remove
                 # it completely, then prove the one-account installation predicate.
-                primary_actor = _insert_probe_actor(cursor, marker + "primary")
+                primary_actor, existing_accounts = _managed_ssh_probe_actor(
+                    cursor, marker + "primary"
+                )
                 second_actor = _insert_probe_actor(cursor, marker + "second")
-                for lane in ("app", "database", "files"):
-                    _set_lane_role(cursor, config, lane)
-                    cursor.execute(
-                        sql.SQL("SELECT public.{}(%s)").format(
-                            sql.Identifier(MANAGED_SSH_SINGLE_ACCOUNT_ROUTINE)
-                        ),
-                        (primary_actor[0],),
-                    )
-                    if cursor.fetchone() != (False,):
-                        raise LaneProbeError(
-                            f"{lane} ignored a second account outside its lane"
-                        )
-                _set_lane_role(cursor, config, None)
+                _assert_single_account_predicate(
+                    cursor,
+                    config,
+                    primary_actor[0],
+                    expected=False,
+                    failure="ignored a second account outside its lane",
+                )
                 cursor.execute(
                     "DELETE FROM public.core_member_mtm_account WHERE member_id = %s",
                     (second_actor[1],),
@@ -1039,19 +1137,20 @@ def _assert_managed_ssh_row_isolation(config: IdentityConfiguration) -> None:
                 )
                 cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
                 cursor.execute("SET CONSTRAINTS ALL DEFERRED")
-                for lane in ("app", "database", "files"):
-                    _set_lane_role(cursor, config, lane)
-                    cursor.execute(
-                        sql.SQL("SELECT public.{}(%s)").format(
-                            sql.Identifier(MANAGED_SSH_SINGLE_ACCOUNT_ROUTINE)
-                        ),
-                        (primary_actor[0],),
+                if existing_accounts > 1:
+                    # The database refuses every managed-SSH row here, so there is
+                    # no lifecycle to exercise; prove that refusal instead.
+                    _assert_managed_ssh_refused_for_several_accounts(
+                        cursor, config, primary_actor[0], marker + "several"
                     )
-                    if cursor.fetchone() != (True,):
-                        raise LaneProbeError(
-                            f"{lane} rejected the sole installation account"
-                        )
-                _set_lane_role(cursor, config, None)
+                    return
+                _assert_single_account_predicate(
+                    cursor,
+                    config,
+                    primary_actor[0],
+                    expected=True,
+                    failure="rejected the sole installation account",
+                )
 
                 complete = _managed_probe_fixture(
                     cursor, config, marker + "a", actor=primary_actor
@@ -1420,6 +1519,11 @@ def _assert_managed_ssh_row_isolation(config: IdentityConfiguration) -> None:
                             "connection deletion erased an account-scoped SSH approval"
                         )
 
+                if existing_accounts:
+                    # The real account owns other rows and cannot be deleted here.
+                    # _assert_direct_ssh_approval_visibility proves the same account
+                    # cascade with a synthetic account on every run.
+                    return
                 cursor.execute(
                     "DELETE FROM public.core_account WHERE id = %s RETURNING id",
                     (primary_actor[0],),

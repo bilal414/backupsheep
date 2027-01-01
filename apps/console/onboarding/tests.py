@@ -41,6 +41,21 @@ class OnboardingFlowTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.content, b"ok")
 
+    def test_account_page_shows_no_template_source_and_the_real_token_path(self):
+        pages = (
+            self.client.get("/onboarding/account/"),
+            self._create_admin(install_token="wrong-token"),
+        )
+        for page in pages:
+            content = page.content.decode()
+            self.assertEqual(page.status_code, 200)
+            self.assertIn('name="install_token"', content)
+            for leaked in ("{#", "#}", "{%", "Shared onboarding form field"):
+                self.assertNotIn(leaked, content)
+            self.assertIn("cat .secrets/onboarding_token", content)
+            self.assertNotIn("/code/_storage/install_token", content)
+            self.assertNotIn("docker compose", content)
+
     def test_account_creation_rejects_missing_or_wrong_install_token(self):
         for bad_token in ("", "wrong-token"):
             r = self._create_admin(install_token=bad_token)

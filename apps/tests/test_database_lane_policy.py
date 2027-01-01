@@ -1,7 +1,10 @@
 from unittest import mock
 
-from django.test import SimpleTestCase
+from django.contrib.contenttypes.models import ContentType
+from django.db import connection
+from django.test import SimpleTestCase, TestCase
 
+from apps.console.backup.models import CoreBackupExecution
 from backupsheep import database_lane_probe
 from backupsheep.artifact_crypto.envelope import (
     ALGORITHM,
@@ -134,6 +137,108 @@ class DatabaseLaneProbeSqlAllowlistTests(SimpleTestCase):
                 )
 
         expected.assert_not_called()
+
+
+class DatabaseLaneProbeRerunTests(TestCase):
+    """The installer reseals populated databases, so the probe must accept them.
+
+    Lane roles exist only in a provisioned installation. The row and trigger rules
+    under test do not depend on them, so role switching is replaced by a no-op.
+    """
+
+    def setUp(self):
+        role = mock.patch.object(database_lane_probe, "_set_lane_role")
+        role.start()
+        self.addCleanup(role.stop)
+
+    @staticmethod
+    def _cursor():
+        # The probe handles psycopg2 errors, which Django's cursor would wrap.
+        connection.ensure_connection()
+        return connection.connection.cursor()
+
+    def _predicate(self, cursor, account_id, expected):
+        database_lane_probe._assert_single_account_predicate(
+            cursor, None, account_id, expected=expected, failure="disagreed"
+        )
+
+    def test_fresh_database_uses_a_synthetic_sole_account(self):
+        with self._cursor() as cursor:
+            actor, existing = database_lane_probe._managed_ssh_probe_actor(
+                cursor, "fresh"
+            )
+            self.assertEqual(existing, 0)
+            self._predicate(cursor, actor[0], True)
+            database_lane_probe._managed_probe_fixture(
+                cursor, None, "fresha", actor=actor
+            )
+
+    def test_onboarded_database_runs_the_lifecycle_under_its_real_account(self):
+        with self._cursor() as cursor:
+            real = database_lane_probe._insert_probe_actor(cursor, "real")
+            actor, existing = database_lane_probe._managed_ssh_probe_actor(
+                cursor, "rerun"
+            )
+            self.assertEqual(existing, 1)
+            self.assertEqual(actor[0], real[0])
+            self.assertNotEqual(actor[1:], real[1:])
+            self._predicate(cursor, actor[0], True)
+            # The triggers reject this fixture when a second account exists.
+            database_lane_probe._managed_probe_fixture(
+                cursor, None, "reruna", actor=actor
+            )
+
+    def test_several_accounts_must_keep_managed_ssh_refused(self):
+        with self._cursor() as cursor:
+            database_lane_probe._insert_probe_actor(cursor, "one")
+            database_lane_probe._insert_probe_actor(cursor, "two")
+            actor, existing = database_lane_probe._managed_ssh_probe_actor(
+                cursor, "rerun"
+            )
+            self.assertEqual(existing, 2)
+            database_lane_probe._assert_managed_ssh_refused_for_several_accounts(
+                cursor, None, actor[0], "several"
+            )
+            with self.assertRaisesRegex(
+                database_lane_probe.LaneProbeError, "app disagreed"
+            ):
+                self._predicate(cursor, actor[0], True)
+
+    def test_artifact_fixture_never_collides_with_a_real_backup(self):
+        for model_name, suffix in (
+            ("coredatabasebackup", "da"),
+            ("corewebsitebackup", "fa"),
+        ):
+            CoreBackupExecution.objects.create(
+                backup_content_type=ContentType.objects.get(
+                    app_label="apps", model=model_name
+                ),
+                backup_object_id=int(suffix, 16),
+            )
+            with self.subTest(model_name=model_name), self._cursor() as cursor:
+                database_lane_probe._insert_artifact_fixture(
+                    cursor, model_name=model_name, suffix=suffix
+                )
+
+    def _replay(self, *rows_by_lane):
+        config = mock.Mock(lane_users={"database": "db_lane", "files": "files_lane"})
+        cursor = mock.MagicMock()
+        cursor.fetchall.side_effect = rows_by_lane
+        probe_connection = mock.MagicMock()
+        probe_connection.cursor.return_value.__enter__.return_value = cursor
+        with mock.patch.object(
+            database_lane_probe, "_connect", return_value=probe_connection
+        ):
+            database_lane_probe._assert_replay_row_isolation(config)
+
+    def test_replay_probe_accepts_real_receipts_but_no_foreign_lane(self):
+        self._replay([("database", 1)], [("files", 1)])
+        self._replay([("database", 7)], [("files", 3)])
+        for rows in ([("database", 7), ("files", 1)], [("files", 1)], []):
+            with self.subTest(rows=rows), self.assertRaisesRegex(
+                database_lane_probe.LaneProbeError, "another replay lane"
+            ):
+                self._replay(rows, [("files", 1)])
 
 
 class DatabaseLanePolicyTests(SimpleTestCase):
