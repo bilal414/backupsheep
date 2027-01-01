@@ -16,6 +16,10 @@ queue_policy='backupsheep-queue-bounds-v1'
 queue_pattern='^(default|cloud|database|files|storage|logs)$'
 queue_max_messages='10000'
 queue_max_bytes='67108864'
+# Erlang sizes its scheduler pools from the host CPU count, so each rabbitmqctl VM
+# would reach this container's process limit on many-CPU hosts. One scheduler of
+# each kind keeps the thread count constant.
+export ERL_AFLAGS='+S 1:1 +SDcpu 1:1 +SDio 1'
 ctl() {
     /opt/rabbitmq/sbin/rabbitmqctl -q -n "$node" -t 30 "$@"
 }
