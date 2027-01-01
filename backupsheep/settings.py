@@ -963,9 +963,10 @@ ONBOARDING_URL = "/onboarding"
 
 # First-run onboarding gate. Whoever completes the wizard becomes the instance admin,
 # so creating the first account requires proof of infrastructure access: either this
-# fixed token from the environment, or a per-install random token the app writes to
-# ONBOARDING_INSTALL_TOKEN_FILE (read it with:
-#   docker compose exec app cat /code/_storage/install_token
+# fixed token, or a per-install random token the app writes to
+# ONBOARDING_INSTALL_TOKEN_FILE when none is configured. The stock installer always
+# configures it from a secret file (read it in the installation directory with:
+#   cat .secrets/onboarding_token
 # ). Without the gate, anyone who reaches an unconfigured install over the network
 # could claim the admin account before the real operator does.
 ONBOARDING_INSTALL_TOKEN = config.get("ONBOARDING_INSTALL_TOKEN", "")

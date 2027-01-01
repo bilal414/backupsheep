@@ -563,11 +563,8 @@ raise SystemExit(99)
         for required in (
             "name: Full application/security regression gate",
             "runs-on: ubuntu-24.04",
-            "timeout-minutes: 180",
             "Refusing to load a checkout .env in the regression gate",
             "Refusing a pre-existing checkout _storage path",
-            "Refusing a pre-existing CI container-name collision",
-            "Refusing a pre-existing CI network-name collision",
             "Refusing a pre-existing CI image-tag collision",
             'com.backupsheep.ci-run=$TEST_OWNERSHIP_VALUE',
             ".backupsheep-ci-owner",
@@ -603,6 +600,7 @@ raise SystemExit(99)
             "python bruno/scripts/validate_collection.py",
             "python docs/enterprise/tools/validate_docs.py",
             "python manage.py test apps.tests apps.console.onboarding \\",
+            "--testrunner=apps.tests.sharding.ShardedTestRunner \\",
             "--exclude-tag=requires_host_git --noinput",
             "Unexpected Git executable in the production application image.",
             "if: ${{ always() }}",
@@ -630,6 +628,36 @@ raise SystemExit(99)
         self.assertNotIn("target=/workspace", gate)
         self.assertNotIn('echo "$database_password"', gate)
         self.assertNotIn("set -x", gate)
+
+    def test_supply_chain_ci_tests_every_change_and_rehearses_releases_separately(self):
+        workflow = (
+            ROOT / ".github" / "workflows" / "supply-chain-security.yml"
+        ).read_text(encoding="utf-8")
+        gate, rest = workflow.split("  application-security-regression:\n", 1)[1].split(
+            "\n  release-assurance:\n", 1
+        )
+        assurance, tests = rest.split("\n  application-tests:\n", 1)
+
+        # Branch protection counts a skipped check as passed, so the required job has
+        # to run when a shard fails and then fail itself.
+        self.assertIn("name: Full application/security regression gate", gate)
+        self.assertIn("needs: application-tests", gate)
+        self.assertIn("if: ${{ always() }}", gate)
+        self.assertIn('run: test "$TESTS_RESULT" = success', gate)
+
+        tests_header = tests.split("    steps:\n", 1)[0]
+        self.assertNotIn("    if:", tests_header)
+        self.assertIn("shard: [1, 2, 3, 4]", tests_header)
+        self.assertIn('TEST_SHARD: "${{ matrix.shard }}/4"', tests_header)
+
+        self.assertIn(
+            "    if: >-\n"
+            "      github.event_name == 'schedule' ||\n"
+            "      github.event_name == 'workflow_dispatch' ||\n"
+            "      startsWith(github.ref, 'refs/tags/')\n",
+            assurance,
+        )
+        self.assertNotIn("manage.py test", assurance)
 
     def test_supply_chain_ci_exercises_the_real_rabbitmq_transition_entrypoint(self):
         workflow = (

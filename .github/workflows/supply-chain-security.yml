@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: supply-chain-${{ github.ref }}
+  group: supply-chain-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -61,7 +61,7 @@ jobs:
 
       - name: Audit Python dependency resolution
         run: |
-          echo '123d99c57ebca7ae13478cf0a4dfbb5925fa2ea08769d7aa9117b91393a5d540  deploy/dependency-audit-requirements.lock' \
+          echo '84c6bedb588889584d945841d895743f8c52280e5f1a23fd755ec462b4b2f187  deploy/dependency-audit-requirements.lock' \
             | sha256sum -c -
           python -m pip install \
             --disable-pip-version-check \
@@ -166,6 +166,9 @@ jobs:
         run: |
           docker build --file Dockerfile.egress --tag backupsheep-egress:ci .
           ./deploy/egress/test-policy.sh backupsheep-egress:ci
+
+      - name: Build the RabbitMQ image
+        run: docker build --file Dockerfile.rabbitmq .
 
   static-python-security:
     name: Pinned Python static-analysis gate
@@ -557,12 +560,28 @@ jobs:
 
   application-security-regression:
     name: Full application/security regression gate
-    # Keep pull requests on the conventional security gates above. This deeper,
-    # multi-image migration and recovery suite remains a post-merge, scheduled,
-    # manual, and release assurance check.
-    if: ${{ github.event_name != 'pull_request' }}
+    # Branch protection requires this check by name and accepts a skipped job, so it
+    # always runs and fails unless every test shard passed.
+    needs: application-tests
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 5
+    steps:
+      - name: Require every test shard to pass
+        env:
+          TESTS_RESULT: ${{ needs.application-tests.result }}
+        run: test "$TESTS_RESULT" = success
+
+  release-assurance:
+    name: Image scans, topology and migration rehearsals
+    # These take most of an hour and depend on base images and infrastructure more
+    # than on application code. Run the workflow by hand for a change to either.
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
       TEST_APP_IMAGE: "backupsheep-ci-app:${{ github.repository_id }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
       TEST_POSTGRES_IMAGE: "backupsheep-ci-postgres:${{ github.repository_id }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
@@ -574,9 +593,6 @@ jobs:
       TEST_RABBITMQ_HISTORICAL_SOURCE_IMAGE: "rabbitmq:3.13.7-management@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69"
       TEST_RABBITMQ_HISTORICAL_SOURCE_REPO_DIGEST: "rabbitmq@sha256:e582c0bc7766f3342496d8485efb5a1df782b5ce3886ad017e2eaae442311f69"
       TEST_RELEASE_VERIFIER_IMAGE: "backupsheep-ci-release-verifier:${{ github.repository_id }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
-      TEST_NETWORK: "backupsheep-ci-net-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
-      TEST_POSTGRES_CONTAINER: "backupsheep-ci-postgres-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
-      TEST_APPLICATION_CONTAINER: "backupsheep-ci-tests-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
       TEST_TOPOLOGY_PROJECT: "bs-ci-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
       TEST_POSTGRES_MIGRATION_PREFIX: "bs-pgm-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
       TEST_OWNERSHIP_VALUE: "${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
@@ -600,16 +616,6 @@ jobs:
           fi
           if [ -e "$GITHUB_WORKSPACE/_storage" ] || [ -L "$GITHUB_WORKSPACE/_storage" ]; then
             printf '%s\n' 'Refusing a pre-existing checkout _storage path.' >&2
-            exit 1
-          fi
-          for container in "$TEST_APPLICATION_CONTAINER" "$TEST_POSTGRES_CONTAINER"; do
-            if docker container inspect "$container" >/dev/null 2>&1; then
-              printf '%s\n' "Refusing a pre-existing CI container-name collision: $container" >&2
-              exit 1
-            fi
-          done
-          if docker network inspect "$TEST_NETWORK" >/dev/null 2>&1; then
-            printf '%s\n' "Refusing a pre-existing CI network-name collision: $TEST_NETWORK" >&2
             exit 1
           fi
           for image in "$TEST_APP_IMAGE" "$TEST_POSTGRES_IMAGE" "$TEST_LEGACY_POSTGRES_IMAGE" "$TEST_EGRESS_IMAGE" "$TEST_RABBITMQ_IMAGE" "$TEST_RABBITMQ_UPGRADE_IMAGE" "$TEST_RABBITMQ_LEGACY_SOURCE_IMAGE" "$TEST_RELEASE_VERIFIER_IMAGE"; do
@@ -1161,6 +1167,48 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Exercise the isolated production web and worker topology
+        shell: bash
+        run: deploy/ci/run-security-topology.sh
+
+      - name: Exercise witnessed PostgreSQL runtime migration and crash recovery
+        shell: bash
+        run: timeout --signal=TERM --kill-after=30s 45m deploy/ci/run-postgres-runtime-migration-e2e.sh
+
+      - name: Attack the exact built egress-policy image
+        shell: bash
+        run: deploy/egress/test-policy.sh "$TEST_EGRESS_IMAGE"
+
+  application-tests:
+    name: Application tests (${{ matrix.shard }}/4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      TEST_SHARD: "${{ matrix.shard }}/4"
+      TEST_APP_IMAGE: "backupsheep-ci-app:${{ github.repository_id }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
+      TEST_POSTGRES_IMAGE: "backupsheep-ci-postgres:${{ github.repository_id }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}"
+      TEST_NETWORK: "backupsheep-ci-net-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
+      TEST_POSTGRES_CONTAINER: "backupsheep-ci-postgres-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
+      TEST_APPLICATION_CONTAINER: "backupsheep-ci-tests-${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
+      TEST_OWNERSHIP_VALUE: "${{ github.repository_id }}-${{ github.run_id }}-${{ github.run_attempt }}"
+    steps:
+      - name: Check out the exact source under test
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Build the application and database images
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull --file Dockerfile --tag "$TEST_APP_IMAGE" .
+          docker build --pull --file Dockerfile.postgres --tag "$TEST_POSTGRES_IMAGE" .
+
       - name: Run the full application and security suite offline
         shell: bash
         run: |
@@ -1345,6 +1393,7 @@ jobs:
             --env TMPDIR=/run/backupsheep-test-tmp \
             --env DJANGO_SETTINGS_MODULE=backupsheep.settings \
             --env DJANGO_SERVER=test \
+            --env TEST_SHARD="$TEST_SHARD" \
             --env DJANGO_DEBUG=false \
             --env DJANGO_ALLOWED_HOSTS=localhost,testserver \
             --env DJANGO_SECRET_KEY="$django_secret" \
@@ -1449,6 +1498,7 @@ jobs:
               python bruno/scripts/validate_collection.py
               python docs/enterprise/tools/validate_docs.py
               python manage.py test apps.tests apps.console.onboarding \
+                --testrunner=apps.tests.sharding.ShardedTestRunner \
                 --exclude-tag=requires_host_git --noinput
             ' >/dev/null
 
@@ -1533,101 +1583,3 @@ jobs:
           find "$smoke_secret_dir" -mindepth 1 -maxdepth 1 -type f -delete
           rmdir "$smoke_secret_dir"
           smoke_secret_dir=''
-
-      - name: Exercise the isolated production web and worker topology
-        shell: bash
-        run: deploy/ci/run-security-topology.sh
-
-      - name: Exercise witnessed PostgreSQL runtime migration and crash recovery
-        shell: bash
-        run: timeout --signal=TERM --kill-after=30s 45m deploy/ci/run-postgres-runtime-migration-e2e.sh
-
-      - name: Attack the exact built egress-policy image
-        shell: bash
-        run: deploy/egress/test-policy.sh "$TEST_EGRESS_IMAGE"
-
-      - name: Remove exact regression-gate resources
-        if: ${{ always() }}
-        shell: bash
-        run: |
-          export LC_ALL=C
-          ci_ownership_label() {
-            local resource_type="$1" resource_id="$2"
-            local marker='__BACKUPSHEEP_DOCKER_LABEL_FRAME_V1__'
-            local label_root='' framed='' payload='' declared='' value=''
-            local LC_ALL=C
-            case "$resource_type" in
-              container|image) label_root='.Config.Labels' ;;
-              network) label_root='.Labels' ;;
-              *) return 1 ;;
-            esac
-            framed="$(
-              docker "$resource_type" inspect --format \
-                "{{with index ${label_root} \"com.backupsheep.ci-run\"}}{{len .}}:{{.}}{{else}}0:{{end}}${marker}" \
-                "$resource_id"
-            )" || return 1
-            [[ "$framed" == *"$marker" ]] || return 1
-            payload="${framed%"$marker"}"
-            [[ "$payload" == *:* ]] || return 1
-            declared="${payload%%:*}"
-            value="${payload#*:}"
-            [[ "$declared" =~ ^(0|[1-9][0-9]{0,6})$ ]] || return 1
-            (( 10#$declared <= 1048576 )) || return 1
-            (( ${#value} == 10#$declared )) || return 1
-            [[ "$value" != *[[:cntrl:]]* ]] || return 1
-            printf '%s' "$value"
-          }
-          owned_container() {
-            local value=''
-            value="$(ci_ownership_label container "$1" 2>/dev/null)" \
-              && [ "$value" = "$TEST_OWNERSHIP_VALUE" ]
-          }
-          owned_network() {
-            local value=''
-            value="$(ci_ownership_label network "$1" 2>/dev/null)" \
-              && [ "$value" = "$TEST_OWNERSHIP_VALUE" ]
-          }
-          owned_image() {
-            local value=''
-            value="$(ci_ownership_label image "$1" 2>/dev/null)" \
-              && [ "$value" = "$TEST_OWNERSHIP_VALUE" ]
-          }
-          if owned_container "$TEST_APPLICATION_CONTAINER"; then
-            docker rm --force "$TEST_APPLICATION_CONTAINER" >/dev/null 2>&1 || true
-          fi
-          if owned_container "$TEST_POSTGRES_CONTAINER"; then
-            docker rm --force "$TEST_POSTGRES_CONTAINER" >/dev/null 2>&1 || true
-          fi
-          if owned_network "$TEST_NETWORK"; then
-            docker network rm "$TEST_NETWORK" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_APP_IMAGE"; then
-            docker image rm --force "$TEST_APP_IMAGE" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_POSTGRES_IMAGE"; then
-            docker image rm --force "$TEST_POSTGRES_IMAGE" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_LEGACY_POSTGRES_IMAGE"; then
-            docker image rm --force "$TEST_LEGACY_POSTGRES_IMAGE" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_EGRESS_IMAGE"; then
-            docker image rm --force "$TEST_EGRESS_IMAGE" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_RABBITMQ_IMAGE"; then
-            docker image rm --force "$TEST_RABBITMQ_IMAGE" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_RABBITMQ_UPGRADE_IMAGE"; then
-            docker image rm --force "$TEST_RABBITMQ_UPGRADE_IMAGE" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_RABBITMQ_LEGACY_SOURCE_IMAGE"; then
-            docker image rm --force "$TEST_RABBITMQ_LEGACY_SOURCE_IMAGE" >/dev/null 2>&1 || true
-          fi
-          if owned_image "$TEST_RELEASE_VERIFIER_IMAGE"; then
-            docker image rm --force "$TEST_RELEASE_VERIFIER_IMAGE" >/dev/null 2>&1 || true
-          fi
-          storage_owner="$GITHUB_WORKSPACE/_storage/.backupsheep-ci-owner"
-          if [ -f "$storage_owner" ] && [ ! -L "$storage_owner" ] \
-            && [ "$(cat "$storage_owner")" = "$TEST_OWNERSHIP_VALUE" ]; then
-            rm -- "$storage_owner"
-            rmdir "$GITHUB_WORKSPACE/_storage" >/dev/null 2>&1 || true
-          fi

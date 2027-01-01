@@ -15,6 +15,7 @@ from backupsheep.database_identity import (
     main,
 )
 from backupsheep.database_lane_policy import LANES
+from backupsheep.database_lane_probe import LaneProbeError
 
 
 class DatabaseIdentityConfigurationTests(TestCase):
@@ -421,3 +422,24 @@ class DatabaseIdentitySealCommandTests(TestCase):
         )
         self.assertIn("failed closed", rendered)
         self.assertNotIn("synthetic probe failure", rendered)
+
+    @mock.patch(
+        "backupsheep.database_lane_probe.run_probe",
+        side_effect=LaneProbeError("files crossed a reviewed boundary"),
+    )
+    @mock.patch("backupsheep.database_identity.seal_database_identities")
+    @mock.patch("backupsheep.database_identity._connect")
+    @mock.patch("backupsheep.database_identity.IdentityConfiguration.from_environment")
+    def test_seal_names_the_boundary_an_adversarial_probe_rejected(
+        self, configuration, connect, _seal, _run_probe
+    ):
+        configuration.return_value = mock.Mock()
+        connect.return_value = mock.Mock()
+
+        with mock.patch("builtins.print") as output:
+            self.assertEqual(main(["seal"]), 1)
+
+        self.assertIn(
+            "rejected the sealed policy: files crossed a reviewed boundary",
+            output.call_args.args[0],
+        )

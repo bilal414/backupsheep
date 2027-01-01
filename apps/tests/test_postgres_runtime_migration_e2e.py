@@ -66,7 +66,7 @@ class PostgresRuntimeMigrationE2EContractTests(TestCase):
         self.assertNotIn("COPY ", self.source_image)
 
     def test_workflow_makes_the_docker_gate_release_blocking_and_bounded(self):
-        job = self.workflow.split("  application-security-regression:\n", 1)[1]
+        job = self.workflow.split("  release-assurance:\n", 1)[1]
         for expected in (
             'TEST_LEGACY_POSTGRES_IMAGE: "backupsheep-ci-postgres-legacy:',
             'TEST_POSTGRES_MIGRATION_PREFIX: "bs-pgm-',
@@ -75,15 +75,10 @@ class PostgresRuntimeMigrationE2EContractTests(TestCase):
             "Exercise witnessed PostgreSQL runtime migration and crash recovery",
             "timeout --signal=TERM --kill-after=30s 45m ",
             "deploy/ci/run-postgres-runtime-migration-e2e.sh",
-            'owned_image "$TEST_LEGACY_POSTGRES_IMAGE"',
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, job)
         self.assertNotIn("continue-on-error", job)
-        self.assertLess(
-            job.index("Exercise witnessed PostgreSQL runtime migration and crash recovery"),
-            job.index("Remove exact regression-gate resources"),
-        )
 
     def test_fixture_reconstructs_both_exact_identity_contracts(self):
         for expected in (

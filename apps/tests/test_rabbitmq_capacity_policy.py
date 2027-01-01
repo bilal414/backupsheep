@@ -42,6 +42,29 @@ class RabbitMQCapacityPolicyTests(SimpleTestCase):
         self.assertIn("--password-file", probe)
         self.assertNotIn("password=args.", probe)
 
+    def test_one_shot_erlang_vms_do_not_scale_threads_with_host_cpus(self):
+        # Uncapped, a 24-CPU host needs about 139 threads per VM and aborts under
+        # the self-check's limit of 64. The limits themselves must not be raised.
+        flags = "ERL_AFLAGS={q}+S 1:1 +SDcpu 1:1 +SDio 1'"
+        wrapper = (self.root / "backupsheep-compose").read_text(encoding="utf-8")
+        attestation = wrapper.split("attest_local_rabbitmq_derivative() {", 1)[1]
+        attestation = attestation.split("\n}\n", 1)[0]
+        self.assertEqual(attestation.count("run --rm"), 1)
+        probe = attestation.split("run --rm", 1)[1].split("|| die", 1)[0]
+        self.assertIn("--pids-limit 64 ", probe)
+        self.assertIn("--env '" + flags.format(q=""), probe)
+
+        provision = (self.root / "deploy/rabbitmq/provision.sh").read_text(
+            encoding="utf-8"
+        )
+        export = "export " + flags.format(q="'") + "\n"
+        self.assertEqual(provision.count(export), 1)
+        self.assertLess(provision.index(export), provision.index("rabbitmqctl -q"))
+        compose = (self.root / "docker-compose.yml").read_text(encoding="utf-8")
+        service = compose.split("\n  rabbitmq-provision:\n", 1)[1]
+        service = service.split("\n  staging-provision:\n", 1)[0]
+        self.assertIn("    pids_limit: 128\n", service)
+
     def test_password_hashing_never_places_plaintext_in_process_arguments(self):
         provision = (self.root / "deploy/rabbitmq/provision.sh").read_text(
             encoding="utf-8"

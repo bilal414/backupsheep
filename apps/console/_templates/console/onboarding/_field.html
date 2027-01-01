@@ -1,7 +1,9 @@
-{# Shared onboarding form field. Include API: pass `field` (a Django BoundField).
-   Widget classes come from apps/console/onboarding/forms.py, which Tailwind does not
-   scan — keep these tokens so the build emits them:
-   block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-indigo-500 #}
+{% comment %}
+Shared onboarding form field. Include API: pass `field` (a Django BoundField).
+Widget classes come from apps/console/onboarding/forms.py, which Tailwind does not
+scan — keep these tokens so the build emits them:
+block w-full rounded-md border border-gray-300 px-3 py-2 text-sm focus:border-indigo-500 focus:ring-indigo-500
+{% endcomment %}
 <div class="mb-4">
     <label for="{{ field.id_for_label }}" class="block text-sm font-medium text-slate-700">{{ field.label }}</label>
     <div class="mt-1.5">{{ field }}</div>
