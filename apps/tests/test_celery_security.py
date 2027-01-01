@@ -11,12 +11,14 @@ from celery import Celery, states
 from celery.worker.request import Request as WorkerRequest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from django.conf import settings
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from kombu.utils import json as kombu_json
 
 from apps.console.task_security.models import CoreCeleryTaskReplay
 from backupsheep import celery_security
+from backupsheep.celery_task_manifest import TASK_POLICIES, celery_routes
 
 
 @override_settings(
@@ -192,6 +194,36 @@ class CeleryTaskEnvelopeTests(TestCase):
             request=self.request(envelope, headers=headers, body=body),
             now=now,
         )
+
+    def test_configured_routes_publish_signed_messages_for_every_task(self):
+        # Celery logs and swallows errors raised by the signing handler, so a route
+        # the signer refuses would otherwise go out as an unsigned message.
+        app = Celery("signed-route-test", set_as_current=False)
+        app.conf.update(
+            task_queues=settings.CELERY_TASK_QUEUES,
+            task_default_queue="default",
+            task_create_missing_queues=False,
+            task_routes=celery_routes(),
+        )
+        for task_name, policy in TASK_POLICIES.items():
+            lane = min(policy.publishers)
+            with self.subTest(task_name=task_name, lane=lane), mock.patch.object(
+                celery_security, "_security_required", return_value=True
+            ), mock.patch.object(
+                celery_security, "_security_configuration", return_value=self.config(lane)
+            ):
+                producer = mock.Mock()
+                app.amqp.send_task_message(
+                    producer,
+                    task_name,
+                    app.amqp.as_task_v2("route-check", task_name),
+                    **app.amqp.router.route({}, task_name),
+                )
+                headers = producer.publish.call_args.kwargs["headers"]
+                envelope = headers.get(celery_security.AUTH_HEADER)
+                self.assertIsNotNone(envelope, "task was published unsigned")
+                self.assertEqual(envelope["exchange"], policy.exchange)
+                self.assertEqual(envelope["queue"], policy.queue)
 
     def test_signed_delayed_task_validates_only_within_reviewed_maximum_age(self):
         envelope = self.envelope(now=1000)

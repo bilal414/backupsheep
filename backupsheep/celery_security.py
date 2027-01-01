@@ -349,8 +349,7 @@ def _task_destination(task_name: str) -> tuple[str, str, str]:
         policy = task_policy(task_name)
     except TaskManifestError as error:
         raise TaskProvenanceError(str(error)) from error
-    queue = policy.queue
-    return queue, policy.target, f"backupsheep.{queue}"
+    return policy.queue, policy.target, policy.exchange
 
 
 def _publisher_allowed(publisher: str, target: str, task_name: str) -> bool:
