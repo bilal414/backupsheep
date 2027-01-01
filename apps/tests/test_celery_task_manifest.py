@@ -73,6 +73,45 @@ class CeleryTaskManifestTests(SimpleTestCase):
             all("*" not in task_name for task_name in settings.CELERY_TASK_ROUTES)
         )
 
+    def test_every_task_publishes_to_its_named_exchange(self):
+        # Checking the resolved queue is not enough: Celery picks the exchange only
+        # when it sends, so drive its real sender up to the broker boundary.
+        from backupsheep.celery import app
+
+        declared = {
+            queue.name: (queue.exchange.name, queue.routing_key)
+            for queue in settings.CELERY_TASK_QUEUES
+        }
+        for task_name, policy in TASK_POLICIES.items():
+            with self.subTest(task_name=task_name):
+                producer = mock.Mock()
+                app.amqp.send_task_message(
+                    producer,
+                    task_name,
+                    app.amqp.as_task_v2("route-check", task_name),
+                    **app.amqp.router.route({}, task_name),
+                )
+                published = producer.publish.call_args.kwargs
+                self.assertEqual(
+                    (published["exchange"], published["routing_key"]),
+                    (f"backupsheep.{policy.queue}", policy.queue),
+                )
+                self.assertEqual(
+                    (published["exchange"], published["routing_key"]),
+                    declared[policy.queue],
+                )
+
+    def test_tasks_sent_by_name_do_not_ask_the_worker_to_store_results(self):
+        # No lane may access the result tables, so a message that asks for a stored
+        # result makes the worker fail before it runs the task.
+        from backupsheep.celery import app
+
+        producer = mock.MagicMock()
+        app.send_task("backup_database", kwargs={"node_id": 1}, producer=producer)
+        published = producer.publish.call_args.kwargs
+        self.assertIs(published["headers"]["ignore_result"], True)
+        self.assertEqual(published["exchange"], "backupsheep.database")
+
     def test_runtime_registry_matches_after_all_reviewed_imports(self):
         from backupsheep.celery import app
 

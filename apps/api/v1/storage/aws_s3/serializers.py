@@ -9,6 +9,7 @@ from apps.api.v1.storage.serializers import (
     CoreStorageTypeSerializer,
     StorageCredentialReadSerializerMixin,
     StorageCredentialWriteSerializerMixin,
+    storage_validation_error,
 )
 from apps.api.v1.utils.api_helpers import (
     CurrentMemberDefault,
@@ -130,10 +131,7 @@ class CoreStorageAWSS3WriteSerializer(StorageCredentialWriteSerializerMixin, ser
                 S3StorageConfigurationError.public_message(error.code)
             ) from error
         except Exception as error:
-            raise serializers.ValidationError(
-                "Unable to authenticate with the storage provider. Verify the "
-                "credentials and configuration."
-            ) from error
+            raise storage_validation_error(error) from error
         return data
 
 

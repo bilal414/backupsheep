@@ -624,9 +624,9 @@ class SourceScanGateTests(TestCase):
             workflow.count(
                 "uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
             ),
-            3,
+            4,
         )
-        self.assertEqual(workflow.count("ref: ${{ github.sha }}"), 3)
+        self.assertEqual(workflow.count("ref: ${{ github.sha }}"), 4)
         for expected in (
             "deploy/static-analysis-requirements.lock",
             "c7234adc0f4ccc3e17fee62e41971c73bdfdf717623b43faf9bfd0b32bb8d76d",
@@ -826,7 +826,7 @@ class SourceScanInstallerContractTests(TestCase):
         lock_path = ROOT / "deploy" / "dependency-audit-requirements.lock"
         self.assertEqual(
             hashlib.sha256(lock_path.read_bytes()).hexdigest(),
-            "123d99c57ebca7ae13478cf0a4dfbb5925fa2ea08769d7aa9117b91393a5d540",
+            "84c6bedb588889584d945841d895743f8c52280e5f1a23fd755ec462b4b2f187",
         )
         for expected in (
             "deploy/dependency-audit-requirements.lock",

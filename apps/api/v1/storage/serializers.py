@@ -1,11 +1,74 @@
+import errno
+import logging
+import socket
 from collections.abc import Mapping
 
 import pytz
+import urllib3
 from django.utils.timezone import get_current_timezone
 from rest_framework import serializers
 from apps.api.v1.account.serializers import CoreAccountSerializer
 from apps.api.v1.utils.api_helpers import bs_decrypt, bs_encrypt
 from apps.console.storage.models import CoreStorage, CoreStorageType
+
+logger = logging.getLogger(__name__)
+
+STORAGE_AUTHENTICATION_ERROR = (
+    "Unable to authenticate with the storage provider. Verify the credentials and "
+    "configuration."
+)
+STORAGE_UNREACHABLE_ERROR = (
+    "Could not connect to the storage provider. Check the region or endpoint, and "
+    "that the app role's egress policy (BACKUPSHEEP_APP_EGRESS_MODE) allows it."
+)
+_UNREACHABLE_EXCEPTIONS = (
+    socket.gaierror,
+    TimeoutError,
+    ConnectionError,
+    urllib3.exceptions.NewConnectionError,
+    urllib3.exceptions.ConnectTimeoutError,
+)
+_UNREACHABLE_ERRNOS = {errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN}
+
+
+def _provider_was_unreachable(error):
+    """Find a transport failure below whatever the provider SDK raised."""
+
+    pending = [error]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, BaseException) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, _UNREACHABLE_EXCEPTIONS) or (
+            isinstance(current, OSError) and current.errno in _UNREACHABLE_ERRNOS
+        ):
+            return True
+        pending.append(current.__cause__)
+        if not current.__suppress_context__:
+            pending.append(current.__context__)
+        # Azure re-raises outside its handler and keeps the cause only here.
+        pending.append(getattr(current, "inner_exception", None))
+    return False
+
+
+def storage_validation_error(error):
+    """Return a fixed client error for a failed provider check.
+
+    Provider exception text can contain credentials, so only the exception class
+    is logged and none of it reaches the response.
+    """
+
+    unreachable = _provider_was_unreachable(error)
+    logger.warning(
+        "Storage provider validation failed (%s): %s",
+        "unreachable" if unreachable else "rejected",
+        type(error).__name__,
+    )
+    return serializers.ValidationError(
+        STORAGE_UNREACHABLE_ERROR if unreachable else STORAGE_AUTHENTICATION_ERROR
+    )
 
 
 class ConfiguredSecretField(serializers.Field):

@@ -145,7 +145,7 @@ class CISecurityTopologyContractTests(TestCase):
         )
 
     def test_recurring_workflow_scans_exact_images_with_strict_pinned_tools(self):
-        gate = self.workflow.split("  application-security-regression:\n", 1)[1]
+        gate = self.workflow.split("  release-assurance:\n", 1)[1]
         job_environment = gate.split("    steps:\n", 1)[0]
         self.assertNotIn("runner.temp", job_environment)
         for expected in (
@@ -285,9 +285,7 @@ class CISecurityTopologyContractTests(TestCase):
                 self.assertIn(evidence, gate_source)
 
     def test_workflow_is_amd64_only_and_preserves_migration_and_scanning(self):
-        regression_gate = self.workflow.split(
-            "  application-security-regression:\n", 1
-        )[1]
+        regression_gate = self.workflow.split("  release-assurance:\n", 1)[1]
         self.assertEqual(
             self.workflow.count("deploy/ci/run-rabbitmq-version-migration-e2e.sh"),
             1,
